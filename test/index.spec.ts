@@ -1,29 +1,54 @@
-import {
-	env,
-	createExecutionContext,
-	waitOnExecutionContext,
-	SELF,
-} from "cloudflare:test";
-import { describe, it, expect } from "vitest";
+import { env, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 
-// For now, you'll need to do something like this to get a correctly-typed
-// `Request` to pass to `worker.fetch()`.
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
-describe("Hello World worker", () => {
-	it("responds with Hello World! (unit style)", async () => {
-		const request = new IncomingRequest("http://example.com");
-		// Create an empty context to pass to `worker.fetch()`.
-		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
-		// Wait for all `Promise`s passed to `ctx.waitUntil()` to settle before running test assertions
-		await waitOnExecutionContext(ctx);
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+const todayResponse = {
+	data: {
+		todayRecord: [
+			{
+				question: {
+					titleSlug: "two-sum",
+				},
+			},
+		],
+	},
+};
+
+describe("LeetCode daily redirect worker", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
 	});
 
-	it("responds with Hello World! (integration style)", async () => {
-		const response = await SELF.fetch("https://example.com");
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+	it("redirects to the .com problem URL using the daily slug from leetcode.cn", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json(todayResponse)),
+		);
+
+		const request = new IncomingRequest("http://example.com");
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(request, env, ctx);
+		await waitOnExecutionContext(ctx);
+
+		expect(response.status).toBe(302);
+		expect(response.headers.get("Location")).toBe(
+			"https://leetcode.com/problems/two-sum/",
+		);
+	});
+
+	it("returns 502 when leetcode.cn cannot be queried", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 500 })));
+
+		const request = new IncomingRequest("http://example.com");
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(request, env, ctx);
+		await waitOnExecutionContext(ctx);
+
+		expect(response.status).toBe(502);
+		expect(await response.text()).toBe("Unable to find today's LeetCode problem.");
 	});
 });
